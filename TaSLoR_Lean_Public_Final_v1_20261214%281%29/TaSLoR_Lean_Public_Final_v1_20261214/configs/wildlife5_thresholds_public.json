@@ -1,0 +1,35 @@
+{
+  "artifact_type": "public_extraction_from_frozen_threshold_JSON",
+  "dataset": "Wildlife5 (private image data not included)",
+  "source_split": "Train only",
+  "num_train_images": 6198,
+  "num_train_gt": 13049,
+  "original_normalized_bbox_area_thresholds": {
+    "q1_area": 0.0407376117198501,
+    "q2_area": 0.19173471615631163
+  },
+  "groups": {
+    "G1": {
+      "rule": "a < q1_area",
+      "count": 4348
+    },
+    "G2": {
+      "rule": "q1_area <= a < q2_area",
+      "count": 4351
+    },
+    "G3": {
+      "rule": "a >= q2_area",
+      "count": 4350
+    }
+  },
+  "training_patch_use": {
+    "PAPER6_Q1_AREA": 0.0407376117198501,
+    "PAPER6_SSCL_MODE": "a3",
+    "PAPER6_SSCL_GAMMA": 1.0,
+    "PAPER6_SSCL_SMAX": 2.0,
+    "PAPER6_SSCL_EPS": 1e-12,
+    "q2_area_note": "Used for frozen diagnostic grouping, not final A3 weighting.",
+    "critical_coordinate_note": "The unmodified frozen loss implementation applies scale gating on the letterboxed/augmented network-input normalized boxes, while the q1 threshold was frozen from pre-letterbox original YOLO TXT areas. These spaces are not equivalent in general."
+  },
+  "frozen_threshold_file_sha256": "5a4983a8f8758ad3a71af100138f7b717ae64a8f258d02e11775c0390846e56b"
+}

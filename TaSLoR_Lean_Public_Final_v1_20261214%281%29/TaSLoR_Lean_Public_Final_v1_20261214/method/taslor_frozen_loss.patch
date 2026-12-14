@@ -1,0 +1,536 @@
+--- a/ultralytics/utils/loss.py
++++ b/ultralytics/utils/loss.py
+@@ -3,6 +3,7 @@
+ from __future__ import annotations
+ 
+ import math
++import os
+ from pathlib import Path
+ from typing import Any
+ 
+@@ -108,12 +109,378 @@
+ 
+ 
+ class BboxLoss(nn.Module):
+-    """Criterion class for computing training losses for bounding boxes."""
++    """Paper6 V6.3.1 localization-loss implementation.
++
++    Only localization weighting is changed. Classification loss and
++    TaskAlignedAssigner are untouched.
++
++    Modes are selected via environment variables:
++        PAPER6_SSCL_MODE = baseline | a1 | a2 | a3 | a4
++
++    A1:
++        matched global localization gain.
++
++    A2:
++        inverse-scale weighting without budget normalization.
++
++    A3:
++        inverse-scale weighting with TAL localization-budget normalization.
++
++    A4:
++        boundary-sensitivity weighting with TAL localization-budget
++        normalization.
++    """
+ 
+     def __init__(self, reg_max: int = 16):
+-        """Initialize the BboxLoss module with regularization maximum and DFL settings."""
++        """Initialize the bounding-box localization loss."""
+         super().__init__()
+-        self.dfl_loss = DFLoss(reg_max) if reg_max > 1 else None
++
++        self.dfl_loss = (
++            DFLoss(reg_max)
++            if reg_max > 1
++            else None
++        )
++
++        self.paper6_mode = os.getenv(
++            "PAPER6_SSCL_MODE",
++            "baseline",
++        ).strip().lower()
++
++        allowed = {
++            "baseline",
++            "a1",
++            "a2",
++            "a3",
++            "a4",
++        }
++
++        if self.paper6_mode not in allowed:
++            raise RuntimeError(
++                "Invalid PAPER6_SSCL_MODE="
++                f"{self.paper6_mode}"
++            )
++
++        self.paper6_q1_area = float(
++            os.getenv(
++                "PAPER6_Q1_AREA",
++                "nan",
++            )
++        )
++
++        self.paper6_gamma = float(
++            os.getenv(
++                "PAPER6_SSCL_GAMMA",
++                "1.0",
++            )
++        )
++
++        self.paper6_smax = float(
++            os.getenv(
++                "PAPER6_SSCL_SMAX",
++                "2.0",
++            )
++        )
++
++        self.paper6_eps = float(
++            os.getenv(
++                "PAPER6_SSCL_EPS",
++                "1e-12",
++            )
++        )
++
++        self.paper6_a1_gain = float(
++            os.getenv(
++                "PAPER6_A1_GAIN",
++                "1.0",
++            )
++        )
++
++        if self.paper6_mode in {
++            "a2",
++            "a3",
++            "a4",
++        }:
++            if (
++                not math.isfinite(
++                    self.paper6_q1_area
++                )
++                or self.paper6_q1_area <= 0
++            ):
++                raise RuntimeError(
++                    "PAPER6_Q1_AREA must be a "
++                    "positive finite value"
++                )
++
++        if self.paper6_mode == "a1":
++            if (
++                not math.isfinite(
++                    self.paper6_a1_gain
++                )
++                or self.paper6_a1_gain <= 0
++            ):
++                raise RuntimeError(
++                    "PAPER6_A1_GAIN must be a "
++                    "positive finite value"
++                )
++
++        if (
++            self.paper6_gamma <= 0
++            or self.paper6_smax < 1.0
++            or self.paper6_eps <= 0
++        ):
++            raise RuntimeError(
++                "Invalid Paper6 SSCL hyperparameters"
++            )
++
++        self.last_stats = {}
++
++
++    def _paper6_scale_weight(
++        self,
++        target_bboxes: torch.Tensor,
++        fg_mask: torch.Tensor,
++        imgsz: torch.Tensor,
++        stride: torch.Tensor,
++        base_weight: torch.Tensor,
++    ) -> torch.Tensor:
++        """Return localization weights for the selected Paper6 mode.
++
++        target_bboxes enters BboxLoss in loss/feature coordinates.
++        Reconstruct pixel-space boxes BEFORE calculating scale:
++            target_px = target_bboxes * stride
++
++        Thus the same GT assigned across P3/P4/P5 receives the same
++        image-space scale weight up to floating-point error.
++        """
++
++        base_mass = base_weight.sum()
++
++        one = torch.ones_like(
++            base_weight
++        )
++
++        mode = self.paper6_mode
++
++        if mode == "baseline":
++            weight = base_weight
++            z = torch.ones(
++                (),
++                device=base_weight.device,
++                dtype=base_weight.dtype,
++            )
++            s = one
++
++        elif mode == "a1":
++            weight = (
++                base_weight
++                * self.paper6_a1_gain
++            )
++
++            z = torch.as_tensor(
++                self.paper6_a1_gain,
++                device=base_weight.device,
++                dtype=base_weight.dtype,
++            )
++
++            s = one
++
++        else:
++            # Reconstruct unified pixel-space assigned boxes.
++            target_px = (
++                target_bboxes
++                * stride
++            )
++
++            pos_px = target_px[
++                fg_mask
++            ]
++
++            wbar = (
++                (
++                    pos_px[:, 2]
++                    - pos_px[:, 0]
++                )
++                .clamp_min(0)
++                / imgsz[1]
++            )
++
++            hbar = (
++                (
++                    pos_px[:, 3]
++                    - pos_px[:, 1]
++                )
++                .clamp_min(0)
++                / imgsz[0]
++            )
++
++            area = (
++                wbar
++                * hbar
++            ).clamp_min(
++                self.paper6_eps
++            )
++
++            ell = torch.sqrt(
++                area
++            )
++
++            ell_ref = math.sqrt(
++                self.paper6_q1_area
++            )
++
++            if mode in {
++                "a2",
++                "a3",
++            }:
++                r = (
++                    ell_ref
++                    / ell.clamp_min(
++                        self.paper6_eps
++                    )
++                )
++
++            elif mode == "a4":
++                kappa = torch.sqrt(
++                    1.0
++                    / (
++                        wbar.square()
++                        + self.paper6_eps
++                    )
++                    +
++                    1.0
++                    / (
++                        hbar.square()
++                        + self.paper6_eps
++                    )
++                )
++
++                r = (
++                    ell_ref
++                    / math.sqrt(2.0)
++                    * kappa
++                )
++
++            else:
++                raise RuntimeError(
++                    f"Unexpected mode: {mode}"
++                )
++
++            raw_s = torch.pow(
++                r,
++                self.paper6_gamma,
++            )
++
++            s_vector = torch.where(
++                ell < ell_ref,
++                torch.clamp(
++                    raw_s,
++                    min=1.0,
++                    max=self.paper6_smax,
++                ),
++                torch.ones_like(
++                    raw_s
++                ),
++            )
++
++            s = s_vector.unsqueeze(-1)
++
++            weighted_pre = (
++                base_weight
++                * s
++            )
++
++            if mode == "a2":
++                # No localization-budget normalization.
++                weight = weighted_pre
++
++                z = (
++                    weighted_pre.sum()
++                    / (
++                        base_mass
++                        + self.paper6_eps
++                    )
++                )
++
++            else:
++                # A3/A4:
++                # TAL-conditioned localization-budget normalization.
++                #
++                # Z = sum(omega*s) / sum(omega)
++                # omega_tilde = omega*s/Z
++                #
++                # Original denominator target_scores_sum is retained
++                # by BboxLoss.forward.
++                z = (
++                    weighted_pre.sum()
++                    / (
++                        base_mass
++                        + self.paper6_eps
++                    )
++                )
++
++                weight = (
++                    weighted_pre
++                    / z.clamp_min(
++                        self.paper6_eps
++                    )
++                )
++
++        weighted_mass = (
++            weight.sum()
++        )
++
++        self.last_stats = {
++            "mode": mode,
++            "base_mass": float(
++                base_mass.detach()
++                .cpu()
++                .item()
++            ),
++            "weighted_mass": float(
++                weighted_mass.detach()
++                .cpu()
++                .item()
++            ),
++            "Z": float(
++                z.detach()
++                .cpu()
++                .item()
++            ),
++            "s_mean": float(
++                s.detach()
++                .mean()
++                .cpu()
++                .item()
++            ),
++            "s_min": float(
++                s.detach()
++                .min()
++                .cpu()
++                .item()
++            ),
++            "s_max": float(
++                s.detach()
++                .max()
++                .cpu()
++                .item()
++            ),
++            "s_clipped_fraction": float(
++                (
++                    s.detach()
++                    >= (
++                        self.paper6_smax
++                        - 1e-7
++                    )
++                )
++                .float()
++                .mean()
++                .cpu()
++                .item()
++            ),
++        }
++
++        return weight
++
+ 
+     def forward(
+         self,
+@@ -127,31 +494,124 @@
+         imgsz: torch.Tensor,
+         stride: torch.Tensor,
+     ) -> tuple[torch.Tensor, torch.Tensor]:
+-        """Compute IoU and DFL losses for bounding boxes."""
+-        weight = target_scores.sum(-1)[fg_mask].unsqueeze(-1)
+-        iou = bbox_iou(pred_bboxes[fg_mask], target_bboxes[fg_mask], xywh=False, CIoU=True)
+-        loss_iou = ((1.0 - iou) * weight).sum() / target_scores_sum
++        """Compute IoU and DFL losses."""
+ 
+-        # DFL loss
++        # Frozen TAL positive localization weight.
++        base_weight = (
++            target_scores
++            .sum(-1)[fg_mask]
++            .unsqueeze(-1)
++        )
++
++        # Paper6 changes ONLY this localization weight.
++        weight = (
++            self._paper6_scale_weight(
++                target_bboxes=target_bboxes,
++                fg_mask=fg_mask,
++                imgsz=imgsz,
++                stride=stride,
++                base_weight=base_weight,
++            )
++        )
++
++        iou = bbox_iou(
++            pred_bboxes[fg_mask],
++            target_bboxes[fg_mask],
++            xywh=False,
++            CIoU=True,
++        )
++
++        loss_iou = (
++            (
++                (1.0 - iou)
++                * weight
++            )
++            .sum()
++            / target_scores_sum
++        )
++
++        # DFL loss — SAME Paper6 localization weight.
+         if self.dfl_loss:
+-            target_ltrb = bbox2dist(anchor_points, target_bboxes, self.dfl_loss.reg_max - 1)
+-            loss_dfl = self.dfl_loss(pred_dist[fg_mask].view(-1, self.dfl_loss.reg_max), target_ltrb[fg_mask]) * weight
+-            loss_dfl = loss_dfl.sum() / target_scores_sum
++            target_ltrb = bbox2dist(
++                anchor_points,
++                target_bboxes,
++                self.dfl_loss.reg_max - 1,
++            )
++
++            loss_dfl = (
++                self.dfl_loss(
++                    pred_dist[
++                        fg_mask
++                    ].view(
++                        -1,
++                        self.dfl_loss.reg_max,
++                    ),
++                    target_ltrb[
++                        fg_mask
++                    ],
++                )
++                * weight
++            )
++
++            loss_dfl = (
++                loss_dfl.sum()
++                / target_scores_sum
++            )
++
+         else:
+-            target_ltrb = bbox2dist(anchor_points, target_bboxes)
+-            # normalize ltrb by image size
+-            target_ltrb = target_ltrb * stride
+-            target_ltrb[..., 0::2] /= imgsz[1]
+-            target_ltrb[..., 1::2] /= imgsz[0]
+-            pred_dist = pred_dist * stride
+-            pred_dist[..., 0::2] /= imgsz[1]
+-            pred_dist[..., 1::2] /= imgsz[0]
++            target_ltrb = bbox2dist(
++                anchor_points,
++                target_bboxes,
++            )
++
++            target_ltrb = (
++                target_ltrb
++                * stride
++            )
++
++            target_ltrb[..., 0::2] /= (
++                imgsz[1]
++            )
++
++            target_ltrb[..., 1::2] /= (
++                imgsz[0]
++            )
++
++            pred_dist = (
++                pred_dist
++                * stride
++            )
++
++            pred_dist[..., 0::2] /= (
++                imgsz[1]
++            )
++
++            pred_dist[..., 1::2] /= (
++                imgsz[0]
++            )
++
+             loss_dfl = (
+-                F.l1_loss(pred_dist[fg_mask], target_ltrb[fg_mask], reduction="none").mean(-1, keepdim=True) * weight
++                F.l1_loss(
++                    pred_dist[fg_mask],
++                    target_ltrb[fg_mask],
++                    reduction="none",
++                )
++                .mean(
++                    -1,
++                    keepdim=True,
++                )
++                * weight
+             )
+-            loss_dfl = loss_dfl.sum() / target_scores_sum
+ 
+-        return loss_iou, loss_dfl
++            loss_dfl = (
++                loss_dfl.sum()
++                / target_scores_sum
++            )
++
++        return (
++            loss_iou,
++            loss_dfl,
++        )
+ 
+ 
+ class RLELoss(nn.Module):

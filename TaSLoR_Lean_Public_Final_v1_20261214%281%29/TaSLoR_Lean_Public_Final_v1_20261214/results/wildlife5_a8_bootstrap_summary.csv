@@ -1,0 +1,4 @@
+metric,mean_seed_point_delta,image_cluster_ci95_low,image_cluster_ci95_high,positive_bootstrap_fraction,ci95_excludes_zero,bootstrap_B,rng_seed,scope
+AP50_95_G1,-0.007043324123253629,-0.023626821524447218,0.011901992523373588,0.2326,False,5000,20260907,image-level test-sample uncertainty conditional on the three frozen training seeds; not a hierarchical CI over training randomness
+AP75_G1,1.696417273779523e-05,-0.028038210548091684,0.032348932119678736,0.5174,False,5000,20260907,image-level test-sample uncertainty conditional on the three frozen training seeds; not a hierarchical CI over training randomness
+mean_matched_iou_G1,0.0042170751597430485,-2.2804157112907198e-05,0.00858667538935309,0.9744,False,5000,20260907,image-level test-sample uncertainty conditional on the three frozen training seeds; not a hierarchical CI over training randomness

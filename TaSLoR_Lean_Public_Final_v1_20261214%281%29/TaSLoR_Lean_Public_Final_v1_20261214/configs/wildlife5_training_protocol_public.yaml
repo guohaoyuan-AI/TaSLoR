@@ -1,0 +1,74 @@
+artifact_type: public_projection_of_frozen_training_protocol
+method: TaSLoR
+host_detector: YOLO11n
+ultralytics_version: "8.4.102"
+ultralytics_commit: e24cfa86e70fd288f5800fec746b038679220c72
+formal_seeds: [42, 43, 44]
+
+# TaSLoR/A3 settings. q1 is Wildlife5 Train-only and is not universal.
+taslor:
+  PAPER6_SSCL_MODE: a3
+  PAPER6_Q1_AREA: 0.0407376117198501
+  PAPER6_SSCL_GAMMA: 1.0
+  PAPER6_SSCL_SMAX: 2.0
+  PAPER6_SSCL_EPS: 1.0e-12
+  q2_area_evaluation_only: 0.19173471615631163
+
+# Public-safe projection of the formal seed-42/43/44 args.yaml files.
+# Private model/data/project paths are intentionally omitted.
+training:
+  task: detect
+  mode: train
+  epochs: 200
+  patience: 30
+  batch: 32
+  imgsz: 640
+  workers: 4
+  pretrained: true
+  cls_remap: true
+  optimizer: AdamW
+  deterministic: true
+  rect: false
+  cos_lr: false
+  close_mosaic: 10
+  amp: true
+  fraction: 1.0
+  multi_scale: 0.0
+  compile: false
+  val: true
+  split: val
+  save_json: false
+  iou: 0.7
+  max_det: 300
+  plots: false
+  lr0: 0.001111
+  lrf: 0.01
+  momentum: 0.9
+  weight_decay: 0.0005
+  warmup_epochs: 3.0
+  warmup_momentum: 0.8
+  warmup_bias_lr: 0.1
+  box: 7.5
+  cls: 0.5
+  dfl: 1.5
+  nbs: 64
+  hsv_h: 0.015
+  hsv_s: 0.7
+  hsv_v: 0.4
+  degrees: 0.0
+  translate: 0.1
+  scale: 0.5
+  shear: 0.0
+  perspective: 0.0
+  flipud: 0.0
+  fliplr: 0.5
+  bgr: 0.0
+  mosaic: 1.0
+  mixup: 0.0
+  cutmix: 0.0
+  copy_paste: 0.0
+
+source_args_sha256:
+  seed42: 05f833b9e75d45fb996324f15a034a1d78774ac80f0efe37808f29b0f7b55dc5
+  seed43: b88cdd0145b1724306b41f8a159dfb6392dfbbdc75c0a060185038b01da15af2
+  seed44: 33fee91c4596097c6da63f3cafdd63b01b925236a01fe26af86bf992e3412578
